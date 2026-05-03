@@ -12,7 +12,7 @@ This file is the source of truth for development history.
 
 ---
 
-## Session 001 — Project Definition
+## Session 001 — Phase 0: Project Definition
 **Date:** 2026-05-04
 **Status:** Planning complete, build not started
 
@@ -96,7 +96,7 @@ Begin Phase 2 — Core Execution:
 
 ---
 
-## Session 003 — Complete Phase 1 Connections
+## Session 003 — Phase 1: Complete Connections
 **Date:** 2026-05-04
 **Status:** Complete
 
@@ -120,3 +120,171 @@ Currently, these are setup packages. They will be instantiated from `cmd/api/mai
 Begin Phase 2 — Core Execution:
 1. Connect API Server to the DB using `internal/db`.
 2. Implement real job CRUD in API Server.
+
+---
+
+## Session 004 — Phase 2: Step 6: Job CRUD in API Server
+**Date:** 2026-05-04
+**Status:** Complete
+
+### What Was Built
+- Defined `Job` and `Run` models mapping exactly to Postgres in `internal/models/models.go`
+- Implemented `JobRepository` with `Create`, `GetByID`, `List`, `Update`, `Delete` in `internal/db/job_repository.go` using `pgxpool`
+- Built real API handlers utilizing `JobRepository` in `internal/api/job_handlers.go`
+- Replaced stub handlers for jobs in `internal/api/routes.go`
+- Wired `db.Connect` into `cmd/api/main.go`
+
+### Decisions Made
+- Used raw SQL with `pgxpool` over an ORM to keep data access explicit, performant, and precisely matching the pre-defined Postgres schema.
+- Structured handlers to take dependencies (the repository) via a struct method receiver, adhering to clean dependency injection rather than using global variables.
+
+### What Changed From Plan
+- Applied the initial `migrations/000001_initial_schema.up.sql` directly to the Postgres container, as the `golang-migrate` CLI was not installed to use the `make migrate` target.
+
+### How to Test This
+```bash
+# Run API server
+make run-api
+
+# Create a job
+curl -s -X POST http://localhost:8080/api/v1/jobs -H "Content-Type: application/json" -d '{"name":"test-job","image":"alpine:latest","env_vars":{"foo":"bar"}}'
+
+# List jobs
+curl -s http://localhost:8080/api/v1/jobs
+```
+
+### Next Steps
+Step 7: Build K8s client wrapper (create job, watch status, get pod name)
+
+---
+
+## Session 005 — Phase 2: Step 7: K8s Client Wrapper
+**Date:** 2026-05-04
+**Status:** Complete
+
+### What Was Built
+- Added `k8s.io/client-go` dependency for Kubernetes cluster interaction.
+- Created `internal/k8s/client.go` mapping standard client-go functionality into a simpler interface (`CreateJob`, `WatchJobStatus`, `GetPodName`, `GetPodExitCode`).
+
+### Decisions Made
+- `WatchJobStatus` utilizes standard `wait.PollUntilContextCancel` (polling) instead of complex list-watch/informers for simplicity in MVP. This makes the controller loops extremely predictable and prevents needing to store informer caches.
+- Using `rest.InClusterConfig()` with a fallback to `~/.kube/config` allows the automation platform to run both locally using `kind` and seamlessly deployed on EKS.
+
+### What Changed From Plan
+- None.
+
+### How to Test This
+```bash
+# Verify the build passes cleanly
+go build ./internal/k8s
+```
+
+### Next Steps
+Step 8: Build Controller — queue consumer + K8s Job creation + status watching
+
+---
+
+## Session 006 — Phase 2: Step 8: Build Controller
+**Date:** 2026-05-04
+**Status:** Complete
+
+### What Was Built
+- **`internal/queue/redis.go`** — Extended with two new queue operations:
+  - `Push(ctx, runID)` — Uses `RPUSH` to enqueue a run ID at the tail of the list.
+  - `Pop(ctx, timeout)` — Uses `BLPOP` to block and dequeue from the head.
+  - Added the `JobQueueKey` constant (`automation:jobs:pending`) to keep the key consistent across the entire platform.
+- **`internal/db/run_repository.go`** — Created the full Run persistence layer:
+  - `Create`, `GetByID`, `ListByJobID`, `UpdateStatus`, `MarkRunning`, `HasActiveRun`
+  - `MarkRunning` stamps `started_at` when the job is picked up by the controller.
+  - `HasActiveRun` prevents duplicate concurrent runs for the same Job.
+- **`internal/controller/controller.go`** — Core Controller with blocking consumer loop:
+  - `Start(ctx)` runs an infinite loop calling `queue.Pop` with a 5s timeout, then re-checks `ctx.Done()` for graceful shutdown.
+  - `processRun(ctx, runID)` orchestrates the full lifecycle: fetch run → fetch job → mark running → build K8s Job spec → create K8s Job → watch until terminal state → get pod name + exit code → persist final status.
+  - `parseEnvVars` safely converts JSONB `env_vars` to a `[]corev1.EnvVar` slice for the K8s container spec.
+  - `markFailed` is a best-effort helper called on any mid-flight error to always leave the run in a terminal state in Postgres.
+- **`cmd/controller/main.go`** — Entrypoint with graceful shutdown via `signal.NotifyContext`, env-based config for DB URL, Redis URL, and K8s namespace.
+
+### Decisions Made
+- **BLPOP over polling:** `BLPOP` blocks at the Redis server level and returns the moment a job arrives, consuming no CPU in idle periods. The 5-second timeout (rather than 0/infinite) is intentional — it allows the goroutine to re-check `ctx.Done()` on every iteration, giving clean, predictable shutdown without needing a separate signal channel.
+- **`BackoffLimit: 0` on K8s Jobs:** A failed pod should not be retried by Kubernetes. The Controller owns retry/failure logic at the platform level. Kubernetes retrying silently would break our run status model and confuse failure reports.
+- **`TTLSecondsAfterFinished: 60`:** Ensures K8s cleans up Job resources automatically even if the Controller crashes before the cleanup step, preventing orphaned K8s objects accumulating in the cluster.
+- **`RestartPolicy: Never`:** Combined with `BackoffLimit: 0`, this guarantees each run maps to exactly one pod — making `GetPodName` reliable.
+- **Dependency injection via `New()`:** All dependencies (RunRepo, JobRepo, Queue, K8sClient, namespace) are injected at construction, not fetched globally. This keeps `controller.go` fully testable in isolation.
+- **`getenv` fallback helper in `cmd/controller/main.go`:** Provides sensible local defaults while remaining 12-factor compliant when deployed via Helm.
+
+### What Changed From Plan
+- Added `MarkRunning` to `RunRepository` as an explicit method (vs. calling `UpdateStatus` with `running`) to keep the intent at call sites clear.
+
+### How to Test This
+```bash
+# Verify builds clean
+go build ./internal/controller/...
+go build ./cmd/controller/...
+
+# To test end-to-end (requires K8s context + docker-compose running):
+docker-compose up -d
+make run-api          # terminal 1
+make run-controller   # terminal 2
+
+# Create a job
+curl -s -X POST http://localhost:8080/api/v1/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"name":"smoke-test","image":"alpine:latest","env_vars":{"MSG":"hello"}}'
+```
+
+
+### Next Steps
+Step 9: Build Scheduler — wire `POST /api/v1/jobs/:id/run` to push a Run ID into the Redis queue
+
+---
+
+## Session 007 — Phase 2: Steps 9 & 10: Scheduler + Manual Trigger
+**Date:** 2026-05-04
+**Status:** Complete
+
+### What Was Built
+- **`internal/scheduler/scheduler.go`** — `Scheduler` service that owns the entire trigger lifecycle:
+  - `TriggerRun(ctx, jobID, triggeredBy)` — validates job exists → guards against concurrent active runs → creates a `pending` Run in Postgres → pushes Run ID to Redis queue.
+  - Sentinel errors `ErrJobNotFound` and `ErrRunAlreadyActive` let the HTTP handler return correct status codes (404, 409) without embedding HTTP logic in the service layer.
+- **`internal/api/run_handlers.go`** — `RunHandler.TriggerRun` handles `POST /api/v1/jobs/{id}/run`:
+  - Calls `scheduler.TriggerRun` and maps sentinel errors to 404/409/500.
+  - Returns `202 Accepted` (not 200) with `{ run_id, status, message }`.
+- **`internal/api/routes.go`** — Updated `NewRouter` signature to accept `*queue.Client` alongside `*pgxpool.Pool`:
+  - Wires `RunHandler` into `POST /api/v1/jobs/{id}/run` (previously a stub).
+  - Also promoted `/api/v1/health` from stub to a real `{"status":"ok"}` response.
+- **`cmd/api/main.go`** — Connects to Redis on startup and passes the queue client into `NewRouter`.
+
+### Decisions Made
+- **Scheduler as a service, not a cron daemon:** Per the role.md, cron is post-MVP. The `Scheduler` struct is a service layer object right now — it handles manual triggers only. When cron comes later, a separate goroutine will call `TriggerRun` on schedule. The interface stays identical.
+- **Sentinel errors over HTTP status codes in service layer:** The `Scheduler` returns typed errors (`ErrJobNotFound`, `ErrRunAlreadyActive`), not HTTP status codes. This is the clean separation mandated by the role — handlers translate errors, services don't know about HTTP.
+- **202 Accepted:** The trigger endpoint returns 202, not 200. The run is queued but not yet started. Returning 200 would imply the work is done; 202 is the correct HTTP semantic for "accepted for async processing."
+- **`HasActiveRun` guard:** Prevents two runs of the same job being in-flight simultaneously, which would be undefined behavior at the K8s Job naming level and produce ambiguous failure reports.
+
+### What Changed From Plan
+- Steps 9 and 10 were combined into one session. The Scheduler in `role.md` is listed as a separate process, but the manual trigger path lives naturally in the API service layer — there is no need for a separate `cmd/scheduler` process for MVP manual-only triggering. A cron Scheduler will be its own process in Phase 5.
+
+### How to Test This
+```bash
+# Smoke test — 202 queued
+curl -s -X POST http://localhost:8080/api/v1/jobs/<JOB_ID>/run
+# → {"message":"job queued","run_id":"...","status":"pending"}
+
+# Conflict guard — 409
+curl -s -X POST http://localhost:8080/api/v1/jobs/<JOB_ID>/run
+# → job already has an active run
+
+# Not found — 404
+curl -s -X POST http://localhost:8080/api/v1/jobs/00000000-0000-0000-0000-000000000000/run
+# → job not found
+
+# Health
+curl -s http://localhost:8080/api/v1/health
+# → {"status":"ok"}
+```
+
+### Next Steps
+Phase 2 is now complete. Next: Phase 3 — Observability:
+- Step 11: Build Log Streamer (tail pod logs → store in DB on completion)
+- Step 12: Add WebSocket endpoint for live log streaming
+- Step 13: Implement failure analysis (stderr + exit code → failure report)
+- Step 14: Two-level failure report (technical + plain english)

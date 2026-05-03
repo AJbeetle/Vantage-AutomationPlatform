@@ -3,26 +3,45 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+
+	"automation-platform/internal/db"
+	"automation-platform/internal/queue"
+	"automation-platform/internal/scheduler"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func NewRouter() *http.ServeMux {
+func NewRouter(pool *pgxpool.Pool, q *queue.Client) *http.ServeMux {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("POST /api/v1/jobs", notImplementedHandler)
-	mux.HandleFunc("GET /api/v1/jobs", notImplementedHandler)
-	mux.HandleFunc("GET /api/v1/jobs/{id}", notImplementedHandler)
-	mux.HandleFunc("PUT /api/v1/jobs/{id}", notImplementedHandler)
-	mux.HandleFunc("DELETE /api/v1/jobs/{id}", notImplementedHandler)
-	mux.HandleFunc("POST /api/v1/jobs/{id}/run", notImplementedHandler)
+	jobRepo := db.NewJobRepository(pool)
+	runRepo := db.NewRunRepository(pool)
 
+	jobHandler := NewJobHandler(jobRepo)
+	runHandler := NewRunHandler(scheduler.New(jobRepo, runRepo, q))
+
+	// Job CRUD
+	mux.HandleFunc("POST /api/v1/jobs", jobHandler.Create)
+	mux.HandleFunc("GET /api/v1/jobs", jobHandler.List)
+	mux.HandleFunc("GET /api/v1/jobs/{id}", jobHandler.Get)
+	mux.HandleFunc("PUT /api/v1/jobs/{id}", jobHandler.Update)
+	mux.HandleFunc("DELETE /api/v1/jobs/{id}", jobHandler.Delete)
+
+	// Manual trigger — now live
+	mux.HandleFunc("POST /api/v1/jobs/{id}/run", runHandler.TriggerRun)
+
+	// Run detail — stubs (Phase 3)
 	mux.HandleFunc("GET /api/v1/runs", notImplementedHandler)
 	mux.HandleFunc("GET /api/v1/runs/{id}", notImplementedHandler)
 	mux.HandleFunc("GET /api/v1/runs/{id}/logs", notImplementedHandler)
 	mux.HandleFunc("GET /api/v1/runs/{id}/logs/stream", notImplementedHandler)
 
+	// Config — stubs (Phase 5)
 	mux.HandleFunc("POST /api/v1/config/registry", notImplementedHandler)
 	mux.HandleFunc("POST /api/v1/config/credentials", notImplementedHandler)
-	mux.HandleFunc("GET /api/v1/health", notImplementedHandler)
+
+	// Health
+	mux.HandleFunc("GET /api/v1/health", healthHandler)
 
 	return mux
 }
@@ -31,4 +50,9 @@ func notImplementedHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]string{"status": "not implemented"})
+}
+
+func healthHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }

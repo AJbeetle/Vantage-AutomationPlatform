@@ -8,6 +8,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+const JobQueueKey = "automation:jobs:pending"
+
 // Client wraps the redis.Client to abstract queue operations.
 type Client struct {
 	client *redis.Client
@@ -34,4 +36,26 @@ func Connect(ctx context.Context, redisURL string) (*Client, error) {
 	return &Client{
 		client: client,
 	}, nil
+}
+
+// Push enqueues a run ID at the tail of the job queue.
+func (c *Client) Push(ctx context.Context, runID string) error {
+	if err := c.client.RPush(ctx, JobQueueKey, runID).Err(); err != nil {
+		return fmt.Errorf("pushing to queue: %w", err)
+	}
+	return nil
+}
+
+// Pop blocks until a run ID is available and returns it.
+// timeout controls how long to block — 0 blocks forever.
+func (c *Client) Pop(ctx context.Context, timeout time.Duration) (string, error) {
+	result, err := c.client.BLPop(ctx, timeout, JobQueueKey).Result()
+	if err == redis.Nil {
+		return "", nil // timeout expired, no item
+	}
+	if err != nil {
+		return "", fmt.Errorf("popping from queue: %w", err)
+	}
+	// BLPop returns [key, value]
+	return result[1], nil
 }
