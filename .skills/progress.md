@@ -385,3 +385,87 @@ Phase 3 is now complete. Next: Phase 4 — UI:
 3. Job detail + run trigger
 4. Run view with live log streaming (WebSocket)
 5. Failure report view (two-level)
+
+---
+
+## Session 009 — Phase 4: UI (React Dashboard)
+**Date:** 2026-05-04
+**Status:** Complete
+
+### What Was Built
+- **React Skeleton & Proxy:** Initialized a new Vite React-TS project in the `/ui` folder. Configured `vite.config.ts` to seamlessly proxy `/api` traffic to `http://localhost:8080`, eliminating CORS issues during development.
+- **Premium Design System:** Fully replaced `index.css` with a custom vanilla CSS design system featuring dark mode, glassmorphism panels, vibrant gradients, and animated elements like the live WebSocket indicator.
+- **Routing:** Set up `react-router-dom` in `App.tsx` to handle navigation between the Jobs List, Job Details, and Run Details.
+- **Jobs Dashboard (`JobsList.tsx`):** A clean landing page that fetches and displays all available Kubernetes jobs dynamically from the Go API.
+- **Job Detail (`JobDetail.tsx`):** Displays job configurations, a history of past runs, and features a "Trigger Run" button that creates a new run via the backend and automatically navigates the user to the live run view.
+- **Run Engine UI (`RunDetail.tsx`):** The hero view. Connects to the Go backend WebSockets and renders the `LiveLogs.tsx` component (a custom terminal UI) which streams Kubernetes pod logs in real time.
+- **Failure Analysis UI (`FailureReport.tsx`):** An expandable, red-tinted alert box that elegantly displays the Plain English failure summary and hides the technical stack trace inside a toggleable accordion.
+
+### Decisions Made
+- **Vite Proxy:** Leveraged Vite's built-in server proxying. This allows the UI and API to run on different ports during development without requiring the Go API to loosen its security policies (CORS).
+- **Vanilla CSS over Tailwind:** As requested by the project constraints, I avoided Tailwind and hand-crafted a vibrant, highly readable CSS file ensuring absolute control over micro-animations and layout.
+
+### How to Test This
+1. Start your API Server and Controller from the root directory:
+   ```bash
+   go run cmd/api/main.go &
+   go run cmd/controller/main.go &
+   ```
+2. Start the Vite Frontend from the `ui` directory:
+   ```bash
+   cd ui && npm run dev
+   ```
+3. Open the displayed local URL (usually `http://localhost:5173`) in your browser.
+4. Click into one of the jobs you created in Phase 3.
+5. Click **Trigger Run**. Watch the frontend instantly jump to the Run view and stream the pod logs live from your EKS cluster!
+
+### Next Steps
+Phase 4 is complete. Next: Phase 5 — Helm + Config:
+1. Make credentials backend pluggable via config
+2. Make image registry pluggable via config
+3. Write Helm chart
+
+---
+
+## Session 010 — Phase 4: UI (React Dashboard Refinements)
+**Date:** 2026-05-04
+**Status:** Complete
+
+### What Was Built
+- **API Call Robustness:** Refactored all API fetch calls across `JobsList.tsx`, `JobDetail.tsx`, and `RunDetail.tsx`.
+- **Crash Prevention:** Implemented proper data validation (e.g., `Array.isArray(data)`) to ensure that if the API returns unexpected structures or HTTP errors, React handles it gracefully.
+- **State Fixes:** Resolved an issue where returning to the dashboard via the navbar would cause a blank screen because React was crashing on `null` data mapping when trying to render the job lists. Now it accurately falls back to an empty state or handles the error cleanly without requiring a hard refresh.
+
+### Next Steps
+Phase 4 is fully polished and stable. Next: Phase 5 — Helm + Config:
+1. Make credentials backend pluggable via config
+2. Make image registry pluggable via config
+3. Write Helm chart
+
+---
+
+## Session 011 — Phase 4.2: UI Expansion (Job CRUD Operations)
+**Date:** 2026-05-04
+**Status:** Complete
+
+### What Was Built
+- **`JobForm.tsx` Component:** Created a highly reusable React component that powers both the creation and editing of Jobs.
+- **Dynamic Env Var Builder:** Instead of requiring users to input raw JSON for environment variables, built a sleek, dynamic Key-Value builder where users can easily add/remove variables.
+- **Create Job Page (`/jobs/new`):** Added a "Create New Job" button to the Dashboard that links to a new page to submit POST requests to `/api/v1/jobs`. Once successful, it instantly redirects to the new Job Detail page.
+- **Edit Job Page (`/jobs/:id/edit`):** Added an "Edit Job" button to the Job Detail page. It auto-fills the `JobForm` with existing data and sends a PUT request to update the job.
+- **Delete Functionality:** Added a danger-styled "Delete Job" button to the Job Detail page. It prompts for confirmation, hits the DELETE endpoint, and redirects back to the Dashboard.
+- **Full Backend Parity:** The UI now perfectly mirrors the Go backend routing (`POST`, `GET`, `PUT`, `DELETE /api/v1/jobs`).
+
+### How to Test This
+You no longer need `curl`! You can do the complete Session 008 test straight from the browser:
+1. Click **Create New Job** on the UI dashboard.
+2. Enter Name: `ui-fail-test`, Image: `postgres:alpine`. Leave Env Vars empty.
+3. Click **Create Job**.
+4. You will be redirected to the Job Detail view. Click **Trigger Run**.
+5. The UI will jump to the live Run View. Watch the logs stream and verify that the Failure Report UI renders automatically when the `postgres` pod crashes.
+
+### Next Steps
+Phase 4 is completely locked in. Next: Phase 5 — Helm + Config:
+1. Make credentials backend pluggable via config
+2. Make image registry pluggable via config
+3. Write Helm chart
