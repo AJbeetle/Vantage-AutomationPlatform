@@ -59,3 +59,19 @@ func (c *Client) Pop(ctx context.Context, timeout time.Duration) (string, error)
 	// BLPop returns [key, value]
 	return result[1], nil
 }
+
+// PublishLog sends a log line to a specific run's channel
+func (c *Client) PublishLog(ctx context.Context, runID, logLine string) error {
+	channel := fmt.Sprintf("logs:%s", runID)
+	if err := c.client.Publish(ctx, channel, logLine).Err(); err != nil {
+		return fmt.Errorf("publishing log: %w", err)
+	}
+	return nil
+}
+
+// SubscribeLogs returns a PubSub instance subscribed to a specific run's logs.
+// The caller is responsible for calling Close() on the returned *redis.PubSub.
+func (c *Client) SubscribeLogs(ctx context.Context, runID string) *redis.PubSub {
+	channel := fmt.Sprintf("logs:%s", runID)
+	return c.client.Subscribe(ctx, channel)
+}

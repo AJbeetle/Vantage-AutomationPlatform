@@ -16,9 +16,12 @@ func NewRouter(pool *pgxpool.Pool, q *queue.Client) *http.ServeMux {
 
 	jobRepo := db.NewJobRepository(pool)
 	runRepo := db.NewRunRepository(pool)
+	logRepo := db.NewLogRepository(pool)
+	failureRepo := db.NewFailureRepository(pool)
 
 	jobHandler := NewJobHandler(jobRepo)
 	runHandler := NewRunHandler(scheduler.New(jobRepo, runRepo, q))
+	logHandler := NewLogHandler(runRepo, logRepo, failureRepo, q)
 
 	// Job CRUD
 	mux.HandleFunc("POST /api/v1/jobs", jobHandler.Create)
@@ -30,11 +33,11 @@ func NewRouter(pool *pgxpool.Pool, q *queue.Client) *http.ServeMux {
 	// Manual trigger — now live
 	mux.HandleFunc("POST /api/v1/jobs/{id}/run", runHandler.TriggerRun)
 
-	// Run detail — stubs (Phase 3)
-	mux.HandleFunc("GET /api/v1/runs", notImplementedHandler)
-	mux.HandleFunc("GET /api/v1/runs/{id}", notImplementedHandler)
-	mux.HandleFunc("GET /api/v1/runs/{id}/logs", notImplementedHandler)
-	mux.HandleFunc("GET /api/v1/runs/{id}/logs/stream", notImplementedHandler)
+	// Run detail + Logs (Phase 3)
+	mux.HandleFunc("GET /api/v1/runs", logHandler.ListRuns)
+	mux.HandleFunc("GET /api/v1/runs/{id}", logHandler.GetRun)
+	mux.HandleFunc("GET /api/v1/runs/{id}/logs", logHandler.GetLogs)
+	mux.HandleFunc("GET /api/v1/runs/{id}/logs/stream", logHandler.StreamLogs)
 
 	// Config — stubs (Phase 5)
 	mux.HandleFunc("POST /api/v1/config/registry", notImplementedHandler)

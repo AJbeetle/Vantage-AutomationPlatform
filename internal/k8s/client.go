@@ -3,10 +3,12 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
@@ -102,4 +104,17 @@ func (c *Client) GetPodExitCode(ctx context.Context, namespace, podName string) 
 		}
 	}
 	return 0, fmt.Errorf("container not terminated yet")
+}
+
+// GetPodLogs returns a stream of the pod's logs.
+// If follow is true, the stream stays open until the pod exits.
+func (c *Client) GetPodLogs(ctx context.Context, namespace, podName string, follow bool) (io.ReadCloser, error) {
+	req := c.clientset.CoreV1().Pods(namespace).GetLogs(podName, &corev1.PodLogOptions{
+		Follow: follow,
+	})
+	stream, err := req.Stream(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("opening log stream: %w", err)
+	}
+	return stream, nil
 }

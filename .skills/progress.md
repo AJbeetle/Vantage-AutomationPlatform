@@ -288,3 +288,100 @@ Phase 2 is now complete. Next: Phase 3 — Observability:
 - Step 12: Add WebSocket endpoint for live log streaming
 - Step 13: Implement failure analysis (stderr + exit code → failure report)
 - Step 14: Two-level failure report (technical + plain english)
+
+---
+
+## Session 008 — Phase 3: Observability (Logs & Failure Analysis)
+**Date:** 2026-05-04
+**Status:** Complete
+
+### What Was Built
+- **K8s Client:** Added `GetPodLogs` using `corev1.PodLogOptions{Follow: true}` to tail logs dynamically.
+- **Queue Layer:** Added Redis PubSub helpers: `PublishLog` and `SubscribeLogs` to broadcast logs cross-process.
+- **Observability DB Layer:** Created `internal/models/observability.go` alongside `LogRepository` and `FailureRepository` for persistent `run_logs` and `failure_reports`.
+- **Controller Log Streaming:** The Controller now spawns `tailAndPublishLogs` to stream K8s pod logs line-by-line into Redis PubSub while simultaneously appending them to an in-memory buffer. Once the job completes, it saves the full buffer to Postgres.
+- **Failure Analyzer:** `internal/analyzer/analyzer.go` implements the MVP heuristic engine. If a pod exits with `code != 0`, it searches the logs for standard crash patterns (e.g., Python tracebacks) and generates a two-level report (Technical Summary + Plain English Summary).
+- **Log API Handlers:** `internal/api/log_handlers.go` exposes `GET /api/v1/runs/{id}` (fetches run and joins failure report), `GET /api/v1/runs/{id}/logs` (fetches historical logs), and `GET /api/v1/runs/{id}/logs/stream` (upgrades to WebSocket, subscribes to Redis, and pushes live logs).
+- **Router:** Wired up the `logHandler` in `internal/api/routes.go`.
+
+### Decisions Made
+- **Redis Pub/Sub:** As discussed, we used Redis Pub/Sub instead of having the API Server talk to K8s directly. This prevents connection overload on the K8s API, requires zero new infrastructure (since we already have Redis), and maintains strict security boundaries (API Server has zero K8s privileges).
+- **gorilla/websocket:** Used the industry standard `gorilla/websocket` over the native net/http for robust WebSocket upgrade handling.
+- **Heuristic Analyzer:** For the MVP, a regex/string-matching heuristic engine is used instead of an LLM call to generate the Plain English summaries. It detects tracebacks and formats them into a clean string. This keeps the platform fast, cheap, and entirely self-hosted without external API dependencies.
+
+### What Changed From Plan
+- Grouped Steps 11 through 14 into a single, cohesive delivery session since log streaming, DB persistence, and failure analysis are tightly coupled lifecycle events on the Controller side.
+
+### How to Test This (Real-time Core Engine & Logging)
+
+Ensure your API server (Terminal 1) and Controller (Terminal 2) are running, and your `~/.kube/config` points to your EKS cluster.
+
+**Prerequisite:** To test real-time WebSockets from the terminal, install `wscat` and `jq`:
+```bash
+npm install -g wscat
+sudo apt-get install jq -y  # (if you don't have jq for JSON parsing)
+```
+
+#### Scenario 1: A Successful Job
+1. **Create the Job:** (Alpine simply prints its environment and exits `0`)
+```bash
+export SUCCESS_JOB_ID=$(curl -s -X POST http://localhost:8080/api/v1/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"name":"success-test","image":"alpine:latest","env_vars":{"MESSAGE":"I am a successful job"}}' | grep -o '"id":"[^"]*' | cut -d'"' -f4)
+echo "Job ID: $SUCCESS_JOB_ID"
+```
+
+2. **Trigger the Run:**
+```bash
+export RUN_ID=$(curl -s -X POST http://localhost:8080/api/v1/jobs/$SUCCESS_JOB_ID/run | grep -o '"run_id":"[^"]*' | cut -d'"' -f4)
+echo "Run ID: $RUN_ID"
+```
+
+3. **Stream the Logs Live:** *(Run this immediately!)*
+```bash
+wscat -c ws://localhost:8080/api/v1/runs/$RUN_ID/logs/stream
+```
+*You will see the live logs stream and end with `--- Run Completed ---`.*
+
+4. **Verify Database Final State:**
+```bash
+curl -s http://localhost:8080/api/v1/runs/$RUN_ID | jq
+```
+*You will see `status: "succeeded"` and `failure_report: null`.*
+
+#### Scenario 2: A Failed Job (To trigger the Analyzer)
+We will use the `postgres:alpine` image. If you run it without providing a `POSTGRES_PASSWORD` env var, its entrypoint script throws a fatal error and cleanly exits with code `1`, generating logs for our analyzer to catch!
+
+1. **Create the Crashing Job:**
+```bash
+export FAIL_JOB_ID=$(curl -s -X POST http://localhost:8080/api/v1/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"name":"fail-test","image":"postgres:alpine","env_vars":{}}' | grep -o '"id":"[^"]*' | cut -d'"' -f4)
+echo "Failed Job ID: $FAIL_JOB_ID"
+```
+
+2. **Trigger the Run:**
+```bash
+export RUN_ID=$(curl -s -X POST http://localhost:8080/api/v1/jobs/$FAIL_JOB_ID/run | grep -o '"run_id":"[^"]*' | cut -d'"' -f4)
+echo "Failed Run ID: $RUN_ID"
+```
+
+3. **Stream the Logs Live:**
+```bash
+wscat -c ws://localhost:8080/api/v1/runs/$RUN_ID/logs/stream
+```
+*You will see the Postgres fatal error stream in real time.*
+
+4. **Verify the Failure Report:**
+```bash
+curl -s http://localhost:8080/api/v1/runs/$RUN_ID | jq
+```
+*You will see `status: "failed"`, and the `failure_report` object will be populated with a `plain_summary` and `technical_summary` explaining the crash based on the logs!*
+
+### Next Steps
+Phase 3 is now complete. Next: Phase 4 — UI:
+1. Build React app skeleton with routing
+2. Jobs list page
+3. Job detail + run trigger
+4. Run view with live log streaming (WebSocket)
+5. Failure report view (two-level)

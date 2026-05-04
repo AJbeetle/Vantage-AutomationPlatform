@@ -77,6 +77,31 @@ func (r *RunRepository) ListByJobID(ctx context.Context, jobID string) ([]*model
 	return runs, nil
 }
 
+func (r *RunRepository) List(ctx context.Context) ([]*models.Run, error) {
+	query := `
+		SELECT id, job_id, status, triggered_by, started_at, finished_at, exit_code, pod_name, created_at
+		FROM runs ORDER BY created_at DESC
+	`
+	rows, err := r.pool.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("run_repository.List: %w", err)
+	}
+	defer rows.Close()
+
+	var runs []*models.Run
+	for rows.Next() {
+		run := &models.Run{}
+		if err := rows.Scan(
+			&run.ID, &run.JobID, &run.Status, &run.TriggeredBy,
+			&run.StartedAt, &run.FinishedAt, &run.ExitCode, &run.PodName, &run.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("run_repository.List scan: %w", err)
+		}
+		runs = append(runs, run)
+	}
+	return runs, nil
+}
+
 func (r *RunRepository) UpdateStatus(ctx context.Context, id, status string, exitCode *int, podName *string, finishedAt *time.Time) error {
 	query := `
 		UPDATE runs

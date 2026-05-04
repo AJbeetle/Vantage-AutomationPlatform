@@ -39,8 +39,10 @@ func main() {
 
 	runRepo := db.NewRunRepository(pool)
 	jobRepo := db.NewJobRepository(pool)
+	logRepo := db.NewLogRepository(pool)
+	failureRepo := db.NewFailureRepository(pool)
 
-	c := controller.New(runRepo, jobRepo, redisClient, k8sClient, namespace)
+	c := controller.New(runRepo, jobRepo, logRepo, failureRepo, redisClient, k8sClient, namespace)
 	c.Start(ctx)
 
 	log.Println("Controller: shut down gracefully")
